@@ -15,7 +15,10 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The wire format between nodes: one byte of type, then the fields in order. */
+/**
+ * The wire format between nodes: one byte of type, then the fields in order. {@link #decode} accepts
+ * a frame only if it holds exactly one whole message.
+ */
 final class Codec {
 
     private static final int MAX_ENTRY = 64 * 1024 * 1024;
@@ -80,7 +83,7 @@ final class Codec {
         int from = in.readInt();
         int to = in.readInt();
         long term = in.readLong();
-        return switch (type) {
+        Message m = switch (type) {
             case 1 -> new RequestVote(from, to, term, in.readLong(), in.readLong(), in.readBoolean());
             case 2 -> new VoteResponse(from, to, term, in.readBoolean(), in.readBoolean());
             case 3 -> {
@@ -89,6 +92,9 @@ final class Codec {
                 long commit = in.readLong();
                 long readSeq = in.readLong();
                 int n = in.readInt();
+                if (n < 0) {
+                    throw new IOException("bad entry count " + n);
+                }
                 List<Entry> entries = new ArrayList<>(Math.min(n, 1024));
                 for (int i = 0; i < n; i++) {
                     long index = in.readLong();
@@ -97,12 +103,18 @@ final class Codec {
                     if (len < 0 || len > MAX_ENTRY) {
                         throw new IOException("bad entry length " + len);
                     }
-                    entries.add(new Entry(index, t, in.readNBytes(len)));
+                    byte[] data = new byte[len];
+                    in.readFully(data); // a short frame is an error, never a shorter entry
+                    entries.add(new Entry(index, t, data));
                 }
                 yield new AppendEntries(from, to, term, prev, prevTerm, entries, commit, readSeq);
             }
             case 4 -> new AppendResponse(from, to, term, in.readBoolean(), in.readLong(), in.readLong());
             default -> throw new IOException("unknown message type " + type);
         };
+        if (in.available() > 0) {
+            throw new IOException(in.available() + " bytes left over after " + m.getClass().getSimpleName());
+        }
+        return m;
     }
 }

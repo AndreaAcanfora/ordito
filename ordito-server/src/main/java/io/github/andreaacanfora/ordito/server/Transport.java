@@ -86,7 +86,11 @@ final class Transport implements Closeable {
                 if (length <= 0 || length > MAX_FRAME) {
                     return;
                 }
-                inbound.accept(Codec.decode(in.readNBytes(length)));
+                // readFully, not readNBytes: a peer killed or cut off mid-frame must not deliver half a
+                // message. readNBytes would return the bytes that made it, and the decoder would see them.
+                byte[] frame = new byte[length];
+                in.readFully(frame);
+                inbound.accept(Codec.decode(frame));
             }
         } catch (IOException e) {
             // The peer went away; it will reconnect.
