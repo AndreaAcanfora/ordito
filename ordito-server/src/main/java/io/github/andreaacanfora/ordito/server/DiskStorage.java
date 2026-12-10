@@ -44,13 +44,18 @@ final class DiskStorage implements Closeable {
         Files.createDirectories(dir);
         this.log = FileChannel.open(dir.resolve("raft.log"), StandardOpenOption.CREATE, StandardOpenOption.READ,
                 StandardOpenOption.WRITE);
-        List<Entry> entries = readLog();
-        long truncated = log.size() - end;
-        if (truncated > 0) {
-            log.truncate(end);
-            log.force(true);
+        try {
+            List<Entry> entries = readLog();
+            long truncated = log.size() - end;
+            if (truncated > 0) {
+                log.truncate(end);
+                log.force(true);
+            }
+            loaded = new Loaded(readState(), entries, truncated);
+        } catch (IOException | RuntimeException e) {
+            log.close();
+            throw e;
         }
-        loaded = new Loaded(readState(), entries, truncated);
         written = loaded.hardState();
     }
 
@@ -119,7 +124,9 @@ final class DiskStorage implements Closeable {
     /** Drops entries from {@code from} on, appends {@code entries}, writes the hard state; then syncs. */
     void save(HardState state, long from, List<Entry> entries) throws IOException {
         if (from > 0) {
+            boolean truncated = false;
             if (from - 1 < offsets.size()) {
+                truncated = true;
                 end = offsets.get((int) from - 1);
                 offsets.subList((int) from - 1, offsets.size()).clear();
                 log.truncate(end);
@@ -136,7 +143,11 @@ final class DiskStorage implements Closeable {
                     end += log.write(record, end);
                 }
             }
-            log.force(false);
+            // force(false) may leave the file size unsynced, and a truncation is only a size change. If
+            // it were lost, the old suffix, written by a deposed leader, could come back after a crash
+            // behind new entries of the same length and be loaded as part of the log. Truncations are
+            // rare (a follower dropping a conflicting tail), so they pay for the full sync.
+            log.force(truncated);
         }
         if (state != null) {
             // Term and vote must be durable before any message that depends on them is sent. The commit
